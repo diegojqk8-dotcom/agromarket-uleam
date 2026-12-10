@@ -1,0 +1,98 @@
+
+> agromarket-uleam@1.0.0 test
+> node --test tests/*.test.js
+
+TAP version 13
+# Subtest: Herencia y polimorfismo real
+ok 1 - Herencia y polimorfismo real
+  ---
+  duration_ms: 2.105842
+  type: 'test'
+  ...
+# Subtest: Totales y tarifa; precio congelado
+ok 2 - Totales y tarifa; precio congelado
+  ---
+  duration_ms: 3.262412
+  type: 'test'
+  ...
+# Subtest: Retiro no tiene tarifa
+ok 3 - Retiro no tiene tarifa
+  ---
+  duration_ms: 1.093061
+  type: 'test'
+  ...
+# Subtest: Strategy: transferencia requiere comprobante
+ok 4 - Strategy: transferencia requiere comprobante
+  ---
+  duration_ms: 1.294733
+  type: 'test'
+  ...
+# Subtest: Rechaza stock insuficiente, decimal y duplicado
+ok 5 - Rechaza stock insuficiente, decimal y duplicado
+  ---
+  duration_ms: 0.859641
+  type: 'test'
+  ...
+# Subtest: State impide saltos y cambios de estados finales
+ok 6 - State impide saltos y cambios de estados finales
+  ---
+  duration_ms: 0.493458
+  type: 'test'
+  ...
+# Subtest: Delivery completo con asignación y entrega
+ok 7 - Delivery completo con asignación y entrega
+  ---
+  duration_ms: 0.966895
+  type: 'test'
+  ...
+# Subtest: Cliente no cambia estados; admin cancela pendiente
+ok 8 - Cliente no cambia estados; admin cancela pendiente
+  ---
+  duration_ms: 0.370808
+  type: 'test'
+  ...
+# Subtest: Retiro y delivery no intercambian ramas
+ok 9 - Retiro y delivery no intercambian ramas
+  ---
+  duration_ms: 1.0935
+  type: 'test'
+  ...
+# Subtest: Correo institucional e importes
+ok 10 - Correo institucional e importes
+  ---
+  duration_ms: 0.951268
+  type: 'test'
+  ...
+# Subtest: Modelo de servidor y navegador idéntico
+ok 11 - Modelo de servidor y navegador idéntico
+  ---
+  duration_ms: 0.755953
+  type: 'test'
+  ...
+# Subtest: Domicilio: dirección, referencia, teléfono y tarifa de la zona
+ok 12 - Domicilio: dirección, referencia, teléfono y tarifa de la zona
+  ---
+  duration_ms: 0.517982
+  type: 'test'
+  ...
+# Subtest: Domicilio exige teléfono y dirección y rechaza zona incorrecta
+ok 13 - Domicilio exige teléfono y dirección y rechaza zona incorrecta
+  ---
+  duration_ms: 0.711324
+  type: 'test'
+  ...
+# Subtest: Zona distingue campus de domicilio
+ok 14 - Zona distingue campus de domicilio
+  ---
+  duration_ms: 0.739572
+  type: 'test'
+  ...
+1..14
+# tests 14
+# suites 0
+# pass 14
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 109.518206

@@ -1,0 +1,6 @@
+/* Servidor local sin dependencias, solo para desarrollo y demostración. */
+const http=require('node:http'),path=require('node:path'),fs=require('node:fs');
+const root=path.resolve(__dirname,'public');
+const mime={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png'};
+const port=Number(process.env.PORT||8000);
+http.createServer((req,res)=>{try{if(!['GET','HEAD'].includes(req.method)){res.writeHead(405);return res.end();}const url=new URL(req.url,'http://localhost'),decoded=decodeURIComponent(url.pathname),relative=decoded==='/'?'index.html':decoded.replace(/^\/+/,''),file=path.resolve(root,relative);if(!file.startsWith(root+path.sep)){res.writeHead(403);return res.end();}let chosen=file;if(!fs.existsSync(chosen)&&!path.extname(chosen)&&fs.existsSync(chosen+'.html'))chosen+='.html';if(!fs.existsSync(chosen)||!fs.statSync(chosen).isFile()){res.writeHead(404);return res.end('No encontrado');}res.writeHead(200,{'Content-Type':mime[path.extname(chosen)]||'application/octet-stream','X-Content-Type-Options':'nosniff','Cache-Control':'no-store'});if(req.method==='HEAD')return res.end();fs.createReadStream(chosen).pipe(res);}catch{res.writeHead(400);res.end('Solicitud inválida');}}).listen(port,'127.0.0.1',()=>console.log(`Agro Market ULEAM: http://localhost:${port}`));

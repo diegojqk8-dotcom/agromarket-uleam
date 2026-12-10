@@ -1,0 +1,1 @@
+OK: registro, tres roles, transferencia con imagen, domicilio, WhatsApp, ETA, entrega, efectivo, cancelación, stock, catálogo, usuario y categoría; sin errores JS.

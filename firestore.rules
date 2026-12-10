@@ -1,0 +1,23 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function profile() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
+    function active() { return signedIn() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && profile().activo == true; }
+    function admin() { return active() && profile().rol == 'administrador'; }
+    match /usuarios/{uid} {
+      allow get: if signedIn() && (request.auth.uid == uid || admin());
+      allow list: if admin();
+      allow write: if false;
+    }
+    match /productos/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
+    match /categorias/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
+    match /zonas_delivery/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
+    match /pedidos/{id} {
+      allow read: if active() && (admin() || (profile().rol == 'cliente' && resource.data.cliente_id == request.auth.uid) || (profile().rol == 'repartidor' && resource.data.repartidor_id == request.auth.uid));
+      allow write: if false;
+    }
+    match /movimientos_stock/{id} { allow read: if admin(); allow write: if false; }
+    match /{document=**} { allow read, write: if false; }
+  }
+}

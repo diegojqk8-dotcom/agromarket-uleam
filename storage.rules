@@ -1,0 +1,19 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function active() { return request.auth != null && firestore.exists(/databases/(default)/documents/usuarios/$(request.auth.uid)) && firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data.activo == true; }
+    function role(r) { return active() && firestore.get(/databases/(default)/documents/usuarios/$(request.auth.uid)).data.rol == r; }
+    function image() { return request.resource != null && request.resource.size > 0 && request.resource.size <= 4 * 1024 * 1024 && request.resource.contentType.matches('image/(jpeg|png|webp|gif)'); }
+    match /productos/{uid}/{filename} {
+      allow read: if active();
+      allow create: if role('administrador') && request.auth.uid == uid && image();
+      allow update, delete: if false;
+    }
+    match /comprobantes/{uid}/{filename} {
+      allow read: if active() && (request.auth.uid == uid || role('administrador'));
+      allow create: if role('cliente') && request.auth.uid == uid && image();
+      allow update, delete: if false;
+    }
+    match /{path=**} { allow read, write: if false; }
+  }
+}
