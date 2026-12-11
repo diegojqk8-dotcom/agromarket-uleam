@@ -12,3 +12,8 @@ window.AGRO_CONFIG = {
     appId: '1:835018340334:web:549fa273e60cb5b6e300ff'
   }
 };
+
+window.CLOUDINARY_CONFIG = {
+  cloudName: 'uxbxovm0',
+  uploadPreset: 'agromarket_productos'
+};

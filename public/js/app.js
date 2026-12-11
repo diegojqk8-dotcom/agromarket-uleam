@@ -7,8 +7,7 @@ const money=v=>new Intl.NumberFormat('en-US',{style:'currency',currency:'USD'}).
 const date=v=>{try{return new Intl.DateTimeFormat('es-EC',{dateStyle:'medium',timeStyle:'short'}).format(new Date(v));}catch{return '—';}};
 const status=s=>`<span class="status ${esc(s)}">${esc(M.ESTADOS[s]||s)}</span>`;
 const el=(s,scope=document)=>scope.querySelector(s);
-const safeImage=s=>typeof s==='string'&&(/^(https:\/\/firebasestorage\.googleapis\.com\/|data:image\/(jpeg|png|webp|gif);base64,)/.test(s));
-const image=(p)=>safeImage(p.imagen_url)?`<img src="${esc(p.imagen_url)}" alt="${esc(p.nombre)}">`:esc(p.emoji||'🌱');
+const safeImage=s=>typeof s==='string'&&(/^(https:\/\/firebasestorage\.googleapis\.com\/|https:\/\/res\.cloudinary\.com\/uxbxovm0\/image\/upload\/|data:image\/(jpeg|png|webp|gif);base64,)/.test(s));const image=(p)=>safeImage(p.imagen_url)?`<img src="${esc(p.imagen_url)}" alt="${esc(p.nombre)}">`:esc(p.emoji||'🌱');
 let user=null, route='login', params=new URLSearchParams(), generation=0, watchers=[], refreshTimer, filter='todos', search='', cache={}, busy=false, activeObjectURL=null;
 function toast(message,error=false){const t=document.createElement('div');t.className='toast'+(error?' error':'');t.setAttribute('role',error?'alert':'status');t.textContent=message;toasts.append(t);setTimeout(()=>t.remove(),4500);}
 function go(r,q=''){location.hash='#/'+r+(q?'?'+q:'');}
