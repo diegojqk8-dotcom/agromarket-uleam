@@ -1,4 +1,4 @@
-﻿window.AGRO_CONFIG = {
+window.AGRO_CONFIG = {
   mode: 'firebase',
   whatsappNumber: '',
   emulator: false,
@@ -17,3 +17,4 @@ window.CLOUDINARY_CONFIG = {
   cloudName: 'uxbxovm0',
   uploadPreset: 'agromarket_productos'
 };
+

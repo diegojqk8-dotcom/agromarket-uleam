@@ -15,11 +15,19 @@ service cloud.firestore {
     }
 
     function admin() {
-      return active() && profile().rol == 'administrador';
+      return signedIn() && adminActivo(profile());
+    }
+
+    function adminActivo(u) {
+      return u.activo == true && u.rol == 'administrador';
     }
 
     function cliente() {
-      return active() && profile().rol == 'cliente';
+      return signedIn() && clienteActivo(profile());
+    }
+
+    function clienteActivo(u) {
+      return u.activo == true && u.rol == 'cliente';
     }
 
     function pedidoPath(id) {
@@ -194,6 +202,10 @@ service cloud.firestore {
         && m.created_at is string;
     }
 
+    function nombreCompleto(u) {
+      return u.nombre + ' ' + u.apellido;
+    }
+
     function pedidoClienteValido(id) {
       let p = request.resource.data;
 
@@ -214,14 +226,19 @@ service cloud.firestore {
         && id.matches('^[A-Za-z0-9]{20}$')
         && p.cliente_id == request.auth.uid
         && p.cliente_nombre ==
-          profile().nombre + ' ' + profile().apellido
+          nombreCompleto(profile())
         && p.estado == 'pendiente'
         && p.repartidor_id == null
         && p.repartidor_nombre == null
         && p.tiempo_estimado == null
-        && p.forma_pago == 'efectivo'
         && p.comprobante_url == null
-        && p.comprobante_path == null
+        && (
+          (p.forma_pago == 'efectivo'
+            && p.comprobante_path == null)
+          || (p.forma_pago == 'transferencia'
+            && p.comprobante_path == 'comprobantes/' + id
+            && existsAfter(/databases/$(database)/documents/comprobantes/$(id)))
+        )
         && p.notas is string
         && p.notas.size() <= 300
         && p.direccion_entrega is string
@@ -389,7 +406,39 @@ service cloud.firestore {
         ]);
     }
 
+    match /comprobantes/{id} {
+      allow get: if active() && (
+        admin() || (
+          profile().rol == 'cliente'
+          && resource.data.cliente_id == request.auth.uid
+        )
+      );
+
+      allow create: if cliente()
+        && request.resource.data.keys().hasAll([
+          'cliente_id','pedido_id','contenido','tipo'
+        ])
+        && request.resource.data.keys().size() == 4
+        && request.resource.data.cliente_id == request.auth.uid
+        && request.resource.data.pedido_id == id
+        && request.resource.data.contenido is bytes
+        && request.resource.data.contenido.size() > 0
+        && request.resource.data.contenido.size() <= 512000
+        && request.resource.data.tipo in [
+          'image/jpeg','image/png','image/webp','image/gif'
+        ]
+        && pedidoNuevo(id)
+        && getAfter(pedidoPath(id)).data.forma_pago == 'transferencia'
+        && getAfter(pedidoPath(id)).data.comprobante_path == 'comprobantes/' + id;
+
+      allow list, update, delete: if false;
+    }
+
     match /usuarios/{uid} {
+      allow update: if admin()
+        && request.auth.uid != uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['activo'])
+        && request.resource.data.activo is bool;
       allow get: if signedIn() && (request.auth.uid == uid || admin());
       allow list: if admin();
       allow create: if admin()

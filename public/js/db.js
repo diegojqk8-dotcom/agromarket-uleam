@@ -168,7 +168,22 @@ if(!doc.exists()){
       }
     }
 
+    if(d.forma_pago === 'transferencia'){
+      if(!d.comprobante_bytes) throw Error('Adjunta el comprobante.');
+      d.comprobante_path = 'comprobantes/'+target.id;
+      d.comprobante_url = null;
+    }
+
     const pedido = M.Pedido.crear(d,u,productos,zona);
+
+    if(pedido.forma_pago === 'transferencia'){
+      tx.set(f.doc(db,'comprobantes',target.id),{
+        cliente_id:u.id,
+        pedido_id:target.id,
+        contenido:d.comprobante_bytes,
+        tipo:d.comprobante_tipo
+      });
+    }
 
     for(const detalle of pedido.detalles){
       const producto = productos.find(
@@ -394,7 +409,20 @@ if(!doc.exists()){
   }finally{
     await sdk.app.deleteApp(secondary);
   }
-},async toggleUser(id,activo){return this.call('activarUsuario',{id,activo});},async initial(){
+},async toggleUser(id,activo){
+    const u = await this.current();
+    if(!u || u.rol !== 'administrador' || u.id === id){
+      throw Error('Acceso no autorizado.');
+    }
+    if(typeof activo !== 'boolean'){
+      throw Error('Estado invalido.');
+    }
+    await sdk.fire.updateDoc(
+      sdk.fire.doc(services.db,'usuarios',M.identificador(id)),
+      {activo}
+    );
+    return {ok:true};
+  },async initial(){
   const actor = await this.current();
 
   if(!actor || actor.rol !== 'administrador'){
@@ -457,9 +485,39 @@ if(!doc.exists()){
 
   return {ok:true,creados};
 },
-  async image(file,folder){ fileOK(file); const u = await this.current(); if(!u) throw Error('Inicia sesión.'); if(folder === 'productos'){ if(u.rol !== 'administrador'){ throw Error('No tienes permisos.'); } const cfg = window.CLOUDINARY_CONFIG; const form = new FormData(); form.append('file', file); form.append('upload_preset', cfg.uploadPreset); const response = await fetch( `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`, { method: 'POST', body: form } ); const result = await response.json(); if(!response.ok || !result.secure_url){ throw Error('Error al subir la imagen.'); } return {imagen_url: result.secure_url}; } const ext = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif' }[file.type]; const path = `${folder}/${u.id}/${uid()}.${ext}`; const ref = sdk.storage.ref(services.storage,path); await sdk.storage.uploadBytes(ref,file,{ contentType:file.type }); return { comprobante_url:null, comprobante_path:path }; },  async proof(p){if(!p.comprobante_path)return null;const blob=await sdk.storage.getBlob(sdk.storage.ref(services.storage,p.comprobante_path),4*1024*1024);return URL.createObjectURL(blob);},
+  async image(file,folder){ fileOK(file); const u = await this.current(); if(!u) throw Error('Inicia sesión.'); if(folder === 'productos'){ if(u.rol !== 'administrador'){ throw Error('No tienes permisos.'); } const cfg = window.CLOUDINARY_CONFIG; const form = new FormData(); form.append('file', file); form.append('upload_preset', cfg.uploadPreset); const response = await fetch( `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`, { method: 'POST', body: form } ); const result = await response.json(); if(!response.ok || !result.secure_url){ throw Error('Error al subir la imagen.'); } return {imagen_url: result.secure_url}; } if(folder !== 'comprobantes' || u.rol !== 'cliente'){
+      throw Error('Acceso no autorizado.');
+    }
+    if(file.size > 500*1024){
+      throw Error('El comprobante debe pesar como maximo 500 KB.');
+    }
+    return {
+      comprobante_bytes:sdk.fire.Bytes.fromUint8Array(
+        new Uint8Array(await file.arrayBuffer())
+      ),
+      comprobante_tipo:file.type
+    }; },  async proof(p){
+    const u = await this.current();
+    if(!u || !p || !p.comprobante_path){
+      throw Error('Comprobante no disponible.');
+    }
+    if(u.rol !== 'administrador' &&
+       !(u.rol === 'cliente' && p.cliente_id === u.id)){
+      throw Error('Sin permiso.');
+    }
+    const snap = await sdk.fire.getDoc(
+      sdk.fire.doc(services.db,'comprobantes',p.id)
+    );
+    if(!snap.exists()) throw Error('Comprobante no encontrado.');
+    const data = snap.data();
+    return URL.createObjectURL(new Blob(
+      [data.contenido.toUint8Array()],
+      {type:data.tipo}
+    ));
+  },
   watch(c,fn){let disposed=false,unsubscribe;this.current().then(u=>{if(!disposed&&u)unsubscribe=sdk.fire.onSnapshot(this.query(c,u),fn,e=>console.warn(e.message));}).catch(console.warn);return()=>{disposed=true;unsubscribe?.();};}
 };
 const adapter=AGRO_CONFIG.mode==='firebase'?Firebase:Demo;
 window.Datos={modo:AGRO_CONFIG.mode,init:()=>adapter.init(),sesion:()=>adapter.current(),login:(...a)=>adapter.login(...a),registro:d=>adapter.register(d),logout:()=>adapter.logout(),listar:c=>adapter.list(c),listarProductos:()=>adapter.list('productos'),crearPedido:d=>adapter.order(d),cambiarEstadoPedido:(...a)=>adapter.transition(...a),estimarEntrega:(...a)=>adapter.eta(...a),guardar:(...a)=>adapter.save(...a),crearUsuarioDB:d=>adapter.createUser(d),activarUsuario:(...a)=>adapter.toggleUser(...a),cargarDatosIniciales:()=>adapter.initial(),subirImagen:(...a)=>adapter.image(...a),verComprobante:p=>adapter.proof(p),observar:(...a)=>adapter.watch(...a),reiniciar:()=>Demo.reset()};
 })();
+
