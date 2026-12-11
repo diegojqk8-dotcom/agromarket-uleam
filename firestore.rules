@@ -11,18 +11,409 @@ service cloud.firestore {
     }
 
     function active() {
-      return signedIn()
-        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
-        && profile().activo == true;
+      return signedIn() && profile().activo == true;
     }
 
     function admin() {
       return active() && profile().rol == 'administrador';
     }
 
+    function cliente() {
+      return active() && profile().rol == 'cliente';
+    }
+
+    function pedidoPath(id) {
+      return /databases/$(database)/documents/pedidos/$(id);
+    }
+
+    function productoPath(id) {
+      return /databases/$(database)/documents/productos/$(id);
+    }
+
+    function movimientoPath(id) {
+      return /databases/$(database)/documents/movimientos_stock/$(id);
+    }
+
+    function pedidoNuevo(id) {
+      return !exists(pedidoPath(id))
+        && getAfter(pedidoPath(id)).data.cliente_id == request.auth.uid;
+    }
+
+    function inventarioVinculado(id, d) {
+      let antes = get(productoPath(d.producto_id)).data;
+      let despues = getAfter(productoPath(d.producto_id)).data;
+
+      return despues.stock_actual ==
+          antes.stock_actual - d.cantidad
+        && despues.ultimo_pedido_id == id;
+    }
+
+    function inventarioValido(id, ds) {
+      return inventarioVinculado(id, ds[0])
+        && (ds.size() < 2 ||
+          inventarioVinculado(id, ds[1]))
+        && (ds.size() < 3 ||
+          inventarioVinculado(id, ds[2]));
+    }
+
+    function detalleValido(d) {
+      let p = get(productoPath(d.producto_id)).data;
+
+      return d.keys().hasOnly([
+          'producto_id', 'nombre_producto',
+          'cantidad', 'precio_unitario',
+          'subtotal', 'unidad'
+        ])
+        && d.cantidad is int
+        && d.cantidad >= 1
+        && d.cantidad <= 999
+        && p.activo == true
+        && d.cantidad <= p.stock_actual
+        && d.nombre_producto == p.nombre
+        && d.unidad == p.unidad
+        && d.precio_unitario == p.precio
+        && d.subtotal is number
+        && d.subtotal - p.precio * d.cantidad < 0.000001
+        && d.subtotal - p.precio * d.cantidad > -0.000001;
+    }
+
+    function detallesValidos(ds) {
+      return ds is list
+        && ds.size() >= 1
+        && ds.size() <= 3
+        && detalleValido(ds[0])
+        && (ds.size() < 2 || (
+          detalleValido(ds[1])
+          && ds[0].producto_id != ds[1].producto_id
+        ))
+        && (ds.size() < 3 || (
+          detalleValido(ds[2])
+          && ds[0].producto_id != ds[2].producto_id
+          && ds[1].producto_id != ds[2].producto_id
+        ));
+    }
+
+    function subtotalDetalles(ds) {
+      return ds[0].subtotal
+        + (ds.size() >= 2 ? ds[1].subtotal : 0)
+        + (ds.size() == 3 ? ds[2].subtotal : 0);
+    }
+
+    function tarifaValida(p) {
+      return (
+        p.tipo == 'retiro'
+        && p.zona_id == null
+        && p.tarifa_envio == 0
+      ) || (
+        p.tipo == 'delivery'
+        && p.zona_id is string
+        && zonaValida(p)
+      );
+    }
+
+    function zonaValida(p) {
+      let z = get(/databases/$(database)/documents/zonas_delivery/$(p.zona_id)).data;
+
+      return z.activo == true
+        && p.destino == z.tipo
+        && p.tarifa_envio == z.tarifa;
+    }
+
+    function importesValidos(p) {
+      return p.subtotal is number
+        && p.tarifa_envio is number
+        && p.total is number
+        && p.subtotal > 0
+        && p.tarifa_envio >= 0
+        && p.subtotal - subtotalDetalles(p.detalles) < 0.000001
+        && p.subtotal - subtotalDetalles(p.detalles) > -0.000001
+        && tarifaValida(p)
+        && p.total - (p.subtotal + p.tarifa_envio) < 0.000001
+        && p.total - (p.subtotal + p.tarifa_envio) > -0.000001;
+    }
+
+    function cantidadEnPedido(ds, id) {
+      return (ds[0].producto_id == id ? ds[0].cantidad : 0)
+        + (ds.size() >= 2 && ds[1].producto_id == id
+          ? ds[1].cantidad : 0)
+        + (ds.size() >= 3 && ds[2].producto_id == id
+          ? ds[2].cantidad : 0);
+    }
+
+    function descuentoClienteValido(id) {
+      let n = request.resource.data;
+      let pid = n.ultimo_pedido_id;
+      let p = getAfter(pedidoPath(pid)).data;
+      let c = cantidadEnPedido(p.detalles, id);
+      let m = getAfter(movimientoPath(pid + '_' + id)).data;
+
+      return cliente()
+        && pedidoNuevo(pid)
+        && n.diff(resource.data).affectedKeys().hasOnly([
+          'stock_actual', 'ultimo_pedido_id'
+        ])
+        && c > 0
+        && resource.data.activo == true
+        && n.stock_actual is int
+        && n.stock_actual >= 0
+        && n.stock_actual == resource.data.stock_actual - c
+        && m.pedido_id == pid
+        && m.producto_id == id
+        && m.tipo == 'salida'
+        && m.cantidad == c
+        && m.usuario_id == request.auth.uid;
+    }
+
+    function movimientoClienteValido(id) {
+      let m = request.resource.data;
+      let p = getAfter(pedidoPath(m.pedido_id)).data;
+
+      return cliente()
+        && m.keys().hasAll([
+          'producto_id', 'tipo', 'cantidad',
+          'motivo', 'usuario_id', 'created_at',
+          'pedido_id'
+        ])
+        && m.keys().hasOnly([
+          'producto_id', 'tipo', 'cantidad',
+          'motivo', 'usuario_id', 'created_at',
+          'pedido_id'
+        ])
+        && m.pedido_id is string
+        && m.producto_id is string
+        && id == m.pedido_id + '_' + m.producto_id
+        && pedidoNuevo(m.pedido_id)
+        && m.tipo == 'salida'
+        && m.cantidad is int
+        && m.cantidad > 0
+        && m.cantidad == cantidadEnPedido(
+          p.detalles, m.producto_id
+        )
+        && m.usuario_id == request.auth.uid
+        && m.motivo == 'Pedido ' + m.pedido_id
+        && m.created_at is string;
+    }
+
+    function pedidoClienteValido(id) {
+      let p = request.resource.data;
+
+      return cliente()
+        && p.keys().hasAll([
+          'cliente_id', 'cliente_nombre', 'tipo',
+          'estado', 'subtotal', 'tarifa_envio',
+          'total', 'zona_id', 'bloque', 'piso',
+          'aula', 'destino', 'telefono',
+          'direccion_domicilio', 'referencia',
+          'direccion_entrega', 'forma_pago',
+          'comprobante_url', 'comprobante_path',
+          'repartidor_id', 'repartidor_nombre',
+          'tiempo_estimado', 'notas', 'detalles',
+          'historial', 'created_at', 'updated_at'
+        ])
+        && p.keys().size() == 27
+        && id.matches('^[A-Za-z0-9]{20}$')
+        && p.cliente_id == request.auth.uid
+        && p.cliente_nombre ==
+          profile().nombre + ' ' + profile().apellido
+        && p.estado == 'pendiente'
+        && p.repartidor_id == null
+        && p.repartidor_nombre == null
+        && p.tiempo_estimado == null
+        && p.forma_pago == 'efectivo'
+        && p.comprobante_url == null
+        && p.comprobante_path == null
+        && p.notas is string
+        && p.notas.size() <= 300
+        && p.direccion_entrega is string
+        && p.direccion_entrega.size() <= 500
+        && p.created_at is string
+        && p.updated_at == p.created_at
+        && p.historial is list
+        && p.historial.size() == 1
+        && p.historial[0].estado_nuevo == 'pendiente'
+        && p.historial[0].usuario_id == request.auth.uid
+        && p.historial[0].fecha == p.created_at
+        && p.historial[0].nota == 'Pedido creado'
+        && detallesValidos(p.detalles)
+        && importesValidos(p)
+        && inventarioValido(id, p.detalles);
+    }
+
+    function devolucionValida(id, d) {
+      let antes = get(productoPath(d.producto_id)).data;
+      let despues = getAfter(productoPath(d.producto_id)).data;
+      let m = getAfter(movimientoPath(
+        'cancelacion_' + id + '_' + d.producto_id
+      )).data;
+
+      return despues.stock_actual ==
+          antes.stock_actual + d.cantidad
+        && m.producto_id == d.producto_id
+        && m.tipo == 'entrada'
+        && m.cantidad == d.cantidad
+        && m.usuario_id == request.auth.uid
+        && m.motivo == 'Cancelacion ' + id;
+    }
+
+    function devolucionesValidas(id, ds) {
+      return ds.size() >= 1
+        && ds.size() <= 3
+        && devolucionValida(id, ds[0])
+        && (ds.size() < 2 ||
+          devolucionValida(id, ds[1]))
+        && (ds.size() < 3 ||
+          devolucionValida(id, ds[2]));
+    }
+
+    function cancelacionValida(id) {
+      let a = resource.data;
+      let n = request.resource.data;
+      let h = n.historial[n.historial.size() - 1];
+
+      return admin()
+        && a.estado in ['pendiente', 'confirmado']
+        && n.estado == 'cancelado'
+        && n.diff(a).affectedKeys().hasOnly([
+          'estado', 'historial', 'updated_at'
+        ])
+        && n.historial.size() == a.historial.size() + 1
+        && h.estado_nuevo == 'cancelado'
+        && h.usuario_id == request.auth.uid
+        && h.fecha == n.updated_at
+        && h.nota is string
+        && h.nota.size() <= 300
+        && n.historial == a.historial.concat([h])
+        && devolucionesValidas(id, a.detalles);
+    }
+
+    function avanceAdminValido() {
+      let a = resource.data;
+      let n = request.resource.data;
+      let h = n.historial[n.historial.size() - 1];
+
+      return admin()
+        && n.diff(a).affectedKeys().hasOnly([
+          'estado', 'historial', 'updated_at'
+        ])
+        && (
+          (a.estado == 'pendiente'
+            && n.estado == 'confirmado')
+          || (a.estado == 'confirmado'
+            && n.estado == 'en_preparacion')
+          || (a.estado == 'en_preparacion'
+            && a.tipo == 'retiro'
+            && n.estado == 'listo_para_retirar')
+          || (a.estado == 'listo_para_retirar'
+            && n.estado == 'entregado')
+          || (a.estado == 'en_camino'
+            && n.estado == 'entregado')
+        )
+        && n.updated_at is string
+        && n.historial.size() == a.historial.size() + 1
+        && n.historial == a.historial.concat([h])
+        && h.estado_nuevo == n.estado
+        && h.usuario_id == request.auth.uid
+        && h.fecha == n.updated_at
+        && h.nota is string
+        && h.nota.size() <= 300;
+    }
+
+    function asignacionValida() {
+      let a = resource.data;
+      let n = request.resource.data;
+      let r = get(/databases/$(database)/documents/usuarios/$(n.repartidor_id)).data;
+      let h = n.historial[n.historial.size() - 1];
+
+      return admin()
+        && a.estado == 'en_preparacion'
+        && a.tipo == 'delivery'
+        && n.estado == 'en_camino'
+        && n.repartidor_id is string
+        && r.rol == 'repartidor'
+        && r.activo == true
+        && n.repartidor_nombre == r.nombre + ' ' + r.apellido
+        && n.diff(a).affectedKeys().hasOnly([
+          'estado', 'repartidor_id',
+          'repartidor_nombre', 'historial', 'updated_at'
+        ])
+        && n.updated_at is string
+        && n.historial == a.historial.concat([h])
+        && h.estado_nuevo == 'en_camino'
+        && h.usuario_id == request.auth.uid
+        && h.fecha == n.updated_at
+        && h.nota is string
+        && h.nota.size() <= 300;
+    }
+
+    function entregaRepartidorValida() {
+      let a = resource.data;
+      let n = request.resource.data;
+      let h = n.historial[n.historial.size() - 1];
+
+      return active()
+        && profile().rol == 'repartidor'
+        && a.repartidor_id == request.auth.uid
+        && a.tipo == 'delivery'
+        && a.estado == 'en_camino'
+        && n.estado == 'entregado'
+        && n.diff(a).affectedKeys().hasOnly([
+          'estado', 'historial', 'updated_at'
+        ])
+        && n.updated_at is string
+        && n.historial == a.historial.concat([h])
+        && h.estado_nuevo == 'entregado'
+        && h.usuario_id == request.auth.uid
+        && h.fecha == n.updated_at
+        && h.nota is string
+        && h.nota.size() <= 300;
+    }
+
+    function tiempoEstimadoValido() {
+      let a = resource.data;
+      let n = request.resource.data;
+
+      return active()
+        && (
+          profile().rol == 'administrador'
+          || (
+            profile().rol == 'repartidor'
+            && a.repartidor_id == request.auth.uid
+          )
+        )
+        && a.tipo == 'delivery'
+        && a.estado == 'en_camino'
+        && n.tiempo_estimado in [5, 10, 15, 20, 30]
+        && n.updated_at is string
+        && n.diff(a).affectedKeys().hasOnly([
+          'tiempo_estimado', 'updated_at'
+        ]);
+    }
+
     match /usuarios/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || admin());
       allow list: if admin();
+      allow create: if admin()
+        && request.resource.data.keys().hasAll([
+          'nombre','apellido','correo','rol',
+          'activo','created_at'
+        ])
+        && request.resource.data.keys().size() == 6
+        && request.resource.data.rol in [
+          'cliente','administrador','repartidor'
+        ]
+        && request.resource.data.activo == true
+        && request.resource.data.correo is string
+        && request.resource.data.correo.matches(
+          '^[^@]+@uleam[.]edu[.]ec$'
+        )
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && request.resource.data.nombre.size() <= 60
+        && request.resource.data.apellido is string
+        && request.resource.data.apellido.size() > 0
+        && request.resource.data.apellido.size() <= 60
+        && request.resource.data.created_at is string;
+
 
       allow create: if signedIn()
         && request.auth.uid == uid
@@ -48,8 +439,21 @@ service cloud.firestore {
     }
 
     match /productos/{id} {
+      allow update: if descuentoClienteValido(id);
       allow read: if active() && (admin() || resource.data.activo == true);
-      allow create, update: if admin();
+      allow create, update: if admin()
+  && request.resource.data.nombre is string
+  && request.resource.data.nombre.size() > 0
+  && request.resource.data.nombre.size() <= 80
+  && request.resource.data.precio is number
+  && request.resource.data.precio > 0
+  && request.resource.data.precio <= 100000
+  && request.resource.data.stock_actual is int
+  && request.resource.data.stock_actual >= 0
+  && request.resource.data.stock_actual <= 100000
+  && request.resource.data.activo is bool
+  && request.resource.data.categoria_id is string
+  && exists(/databases/$(database)/documents/categorias/$(request.resource.data.categoria_id));
     }
 
     match /categorias/{id} {
@@ -71,10 +475,13 @@ service cloud.firestore {
           && resource.data.repartidor_id == request.auth.uid)
       );
 
-      allow write: if false;
+      allow create: if pedidoClienteValido(id);
+      allow update: if cancelacionValida(id) || avanceAdminValido() || asignacionValida() || entregaRepartidorValida() || tiempoEstimadoValido();
+      allow delete: if false;
     }
 
     match /movimientos_stock/{id} {
+      allow create: if movimientoClienteValido(id);
       allow read: if admin();
       allow create: if admin()
   && request.resource.data.keys().hasAll([

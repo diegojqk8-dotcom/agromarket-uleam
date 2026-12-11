@@ -41,7 +41,7 @@ const Demo={
 let sdk,services;
 const SDK='https://www.gstatic.com/firebasejs/12.7.0/';
 const Firebase={
-  async init(){const [app,auth,fire,functions,storage]=await Promise.all(['app','auth','firestore','functions','storage'].map(x=>import(SDK+'firebase-'+x+'.js')));sdk={auth,fire,functions,storage};const cfg=AGRO_CONFIG;const a=app.initializeApp(cfg.firebaseConfig);services={auth:auth.getAuth(a),db:fire.getFirestore(a),functions:functions.getFunctions(a,cfg.region),storage:storage.getStorage(a)};if(cfg.emulator){auth.connectAuthEmulator(services.auth,'http://127.0.0.1:9099',{disableWarnings:true});fire.connectFirestoreEmulator(services.db,'127.0.0.1',8080);functions.connectFunctionsEmulator(services.functions,'127.0.0.1',5001);storage.connectStorageEmulator(services.storage,'127.0.0.1',9199);}await services.auth.authStateReady();},
+  async init(){const [app,auth,fire,functions,storage]=await Promise.all(['app','auth','firestore','functions','storage'].map(x=>import(SDK+'firebase-'+x+'.js')));sdk={app,auth,fire,functions,storage};const cfg=AGRO_CONFIG;const a=app.initializeApp(cfg.firebaseConfig);services={auth:auth.getAuth(a),db:fire.getFirestore(a),functions:functions.getFunctions(a,cfg.region),storage:storage.getStorage(a)};if(cfg.emulator){auth.connectAuthEmulator(services.auth,'http://127.0.0.1:9099',{disableWarnings:true});fire.connectFirestoreEmulator(services.db,'127.0.0.1',8080);functions.connectFunctionsEmulator(services.functions,'127.0.0.1',5001);storage.connectStorageEmulator(services.storage,'127.0.0.1',9199);}await services.auth.authStateReady();},
   async call(name,d={}){return (await sdk.functions.httpsCallable(services.functions,name)(d)).data;},
   async current(){const u=services.auth.currentUser;if(!u)return null;const ref=sdk.fire.doc(services.db,'usuarios',u.uid);const doc=await sdk.fire.getDoc(ref);if(!doc.exists())return null;const p={id:doc.id,...doc.data()};return p.activo===false?null:p;},
   async login(email,password){const e=M.correo(email);const result=await sdk.auth.signInWithEmailAndPassword(services.auth,e,password);let p=await this.current();if(!p&&result.user.displayName){const names=result.user.displayName.split('|');if(names.length===2){const ref = sdk.fire.doc(services.db,'usuarios',result.user.uid);
@@ -123,7 +123,340 @@ if(!doc.exists()){
     tx.set(target,data,{merge:true});
     return {id:target.id,...data};
   });
-},async order(d){return this.call('crearPedido',d);},async transition(id,nuevo,extra){return this.call('cambiarEstadoPedido',{id,nuevo,...extra});},async eta(id,minutos){return this.call('estimarEntrega',{id,minutos});},async createUser(d){return this.call('crearUsuario',d);},async toggleUser(id,activo){return this.call('activarUsuario',{id,activo});},async initial(){return this.call('cargarDatosIniciales');},
+},async order(d){
+  const u = await this.current();
+
+  if(!u || u.rol !== 'cliente'){
+    throw Error('Solo un cliente activo puede comprar.');
+  }
+
+  if(!Array.isArray(d.items) || d.items.length < 1 || d.items.length > 3){
+    throw Error('Selecciona entre 1 y 3 productos diferentes.');
+  }
+
+  const f = sdk.fire;
+  const db = services.db;
+  const target = f.doc(f.collection(db,'pedidos'));
+
+  return f.runTransaction(db,async tx=>{
+    const productos = [];
+    const refs = new Map();
+
+    for(const item of d.items){
+      const id = M.identificador(item.producto_id);
+      const ref = f.doc(db,'productos',id);
+      const snap = await tx.get(ref);
+
+      if(!snap.exists()){
+        throw Error('Producto no disponible.');
+      }
+
+      productos.push({...snap.data(),id:snap.id});
+      refs.set(id,ref);
+    }
+
+    let zona = null;
+
+    if(d.tipo === 'delivery'){
+      const zonaId = M.identificador(d.zona_id);
+      const snap = await tx.get(
+        f.doc(db,'zonas_delivery',zonaId)
+      );
+
+      if(snap.exists()){
+        zona = {...snap.data(),id:snap.id};
+      }
+    }
+
+    const pedido = M.Pedido.crear(d,u,productos,zona);
+
+    for(const detalle of pedido.detalles){
+      const producto = productos.find(
+        p=>p.id === detalle.producto_id
+      );
+
+      tx.update(refs.get(detalle.producto_id),{
+        stock_actual:producto.stock_actual-detalle.cantidad,
+        ultimo_pedido_id:target.id
+      });
+
+      const mov = f.doc(
+        db,'movimientos_stock',
+        target.id+'_'+detalle.producto_id
+      );
+
+      tx.set(mov,{
+        ...M.movimiento(
+          detalle.producto_id,
+          'salida',
+          detalle.cantidad,
+          u.id,
+          'Pedido '+target.id
+        ),
+        pedido_id:target.id
+      });
+    }
+
+    tx.set(target,pedido);
+
+    return {id:target.id,...pedido};
+  });
+},async transition(id,nuevo,extra={}){
+  const actor = await this.current();
+
+  if(!actor){
+    throw Error('Sesion no valida.');
+  }
+
+  const f = sdk.fire;
+  const db = services.db;
+  const target = f.doc(db,'pedidos',M.identificador(id));
+
+  return f.runTransaction(db,async tx=>{
+    const snap = await tx.get(target);
+
+    if(!snap.exists()){
+      throw Error('Pedido no encontrado.');
+    }
+
+    const pedido = {id:snap.id,...snap.data()};
+    let repartidor = null;
+
+    if(nuevo === 'en_camino' && extra.repartidor_id){
+      const ref = f.doc(
+        db,'usuarios',
+        M.identificador(extra.repartidor_id)
+      );
+
+      const r = await tx.get(ref);
+
+      if(r.exists()){
+        repartidor = {id:r.id,...r.data()};
+      }
+    }
+
+    const cambios = new M.Pedido(pedido).cambiarEstado(
+      nuevo,actor,{...extra,repartidor}
+    );
+
+    const devoluciones = [];
+
+    if(nuevo === 'cancelado'){
+      for(const d of pedido.detalles){
+        const ref = f.doc(db,'productos',d.producto_id);
+        const prod = await tx.get(ref);
+
+        if(!prod.exists()){
+          throw Error('Producto no encontrado.');
+        }
+
+        devoluciones.push({
+          ref,
+          detalle:d,
+          stock:prod.data().stock_actual
+        });
+      }
+    }
+
+    for(const item of devoluciones){
+      tx.update(item.ref,{
+        stock_actual:item.stock+item.detalle.cantidad
+      });
+
+      const mov = f.doc(
+        db,'movimientos_stock',
+        'cancelacion_'+id+'_'+item.detalle.producto_id
+      );
+
+      tx.set(mov,M.movimiento(
+        item.detalle.producto_id,
+        'entrada',
+        item.detalle.cantidad,
+        actor.id,
+        'Cancelacion '+id
+      ));
+    }
+
+    tx.update(target,cambios);
+
+    return {...pedido,...cambios};
+  });
+},async eta(id,minutos){
+  const actor = await this.current();
+
+  if(!actor){
+    throw Error('Sesion no valida.');
+  }
+
+  const f = sdk.fire;
+  const db = services.db;
+  const target = f.doc(db,'pedidos',M.identificador(id));
+
+  return f.runTransaction(db,async tx=>{
+    const snap = await tx.get(target);
+
+    if(!snap.exists()){
+      throw Error('Pedido no encontrado.');
+    }
+
+    const pedido = {id:snap.id,...snap.data()};
+    const cambios = new M.Pedido(pedido).estimar(
+      minutos,actor
+    );
+
+    tx.update(target,cambios);
+
+    return {...pedido,...cambios};
+  });
+},async createUser(d){
+  const actor = await this.current();
+
+  if(!actor || actor.rol !== 'administrador'){
+    throw Error('Acceso no autorizado.');
+  }
+
+  if(!['cliente','administrador','repartidor'].includes(d.rol)){
+    throw Error('Rol no valido.');
+  }
+
+  const nombre = String(d.nombre || '').trim();
+  const apellido = String(d.apellido || '').trim();
+  const correo = String(d.correo || '').trim().toLowerCase();
+  const password = String(d.password || d.clave || '');
+
+  if(!nombre || nombre.length > 60 ||
+     !apellido || apellido.length > 60){
+    throw Error('Nombre o apellido no valido.');
+  }
+
+  if(!/^[^@]+@uleam[.]edu[.]ec$/.test(correo)){
+    throw Error('Utiliza un correo institucional.');
+  }
+
+  if(password.length < 8 || password.length > 128){
+    throw Error('La clave debe tener entre 8 y 128 caracteres.');
+  }
+
+  const config = window.AGRO_CONFIG;
+  const secondary = sdk.app.initializeApp(
+    config.firebaseConfig,
+    'usuarios-' + Date.now()
+  );
+
+  let cuenta = null;
+
+  try{
+    const auth2 = sdk.auth.getAuth(secondary);
+
+    if(config.emulator){
+      sdk.auth.connectAuthEmulator(
+        auth2,'http://127.0.0.1:9099'
+      );
+    }
+
+    await sdk.auth.setPersistence(
+      auth2,sdk.auth.inMemoryPersistence
+    );
+
+    const cred = await sdk.auth.createUserWithEmailAndPassword(
+      auth2,correo,password
+    );
+
+    cuenta = cred.user;
+
+    const perfil = {
+      nombre,
+      apellido,
+      correo,
+      rol:d.rol,
+      activo:true,
+      created_at:new Date().toISOString()
+    };
+
+    await sdk.fire.setDoc(
+      sdk.fire.doc(services.db,'usuarios',cuenta.uid),
+      perfil
+    );
+
+    return {id:cuenta.uid,...perfil};
+
+  }catch(e){
+    if(cuenta){
+      try{
+        await sdk.auth.deleteUser(cuenta);
+      }catch(error){
+        console.error('No se pudo revertir la cuenta:',error);
+      }
+    }
+
+    throw e;
+
+  }finally{
+    await sdk.app.deleteApp(secondary);
+  }
+},async toggleUser(id,activo){return this.call('activarUsuario',{id,activo});},async initial(){
+  const actor = await this.current();
+
+  if(!actor || actor.rol !== 'administrador'){
+    throw Error('Acceso no autorizado.');
+  }
+
+  const seed = window.Semilla;
+
+  if(!seed){
+    throw Error('Datos iniciales no disponibles.');
+  }
+
+  const f = sdk.fire;
+  const db = services.db;
+  let creados = 0;
+
+  const grupos = [
+    ['categorias',seed.categorias],
+    ['zonas_delivery',seed.zonas],
+    ['productos',seed.productos]
+  ];
+
+  for(const [coleccion,registros] of grupos){
+    for(const registro of registros){
+
+      const {id,...datos} = registro;
+      const ref = f.doc(db,coleccion,id);
+
+      const creado = await f.runTransaction(db,async tx=>{
+        const snap = await tx.get(ref);
+
+        if(snap.exists()){
+          return false;
+        }
+
+        tx.set(ref,datos);
+
+        if(coleccion === 'productos' && datos.stock_actual > 0){
+          const mov = f.doc(
+            f.collection(db,'movimientos_stock')
+          );
+
+          tx.set(mov,M.movimiento(
+            id,
+            'entrada',
+            datos.stock_actual,
+            actor.id,
+            'Inventario inicial'
+          ));
+        }
+
+        return true;
+      });
+
+      if(creado){
+        creados++;
+      }
+    }
+  }
+
+  return {ok:true,creados};
+},
   async image(file,folder){ fileOK(file); const u = await this.current(); if(!u) throw Error('Inicia sesión.'); if(folder === 'productos'){ if(u.rol !== 'administrador'){ throw Error('No tienes permisos.'); } const cfg = window.CLOUDINARY_CONFIG; const form = new FormData(); form.append('file', file); form.append('upload_preset', cfg.uploadPreset); const response = await fetch( `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`, { method: 'POST', body: form } ); const result = await response.json(); if(!response.ok || !result.secure_url){ throw Error('Error al subir la imagen.'); } return {imagen_url: result.secure_url}; } const ext = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif' }[file.type]; const path = `${folder}/${u.id}/${uid()}.${ext}`; const ref = sdk.storage.ref(services.storage,path); await sdk.storage.uploadBytes(ref,file,{ contentType:file.type }); return { comprobante_url:null, comprobante_path:path }; },  async proof(p){if(!p.comprobante_path)return null;const blob=await sdk.storage.getBlob(sdk.storage.ref(services.storage,p.comprobante_path),4*1024*1024);return URL.createObjectURL(blob);},
   watch(c,fn){let disposed=false,unsubscribe;this.current().then(u=>{if(!disposed&&u)unsubscribe=sdk.fire.onSnapshot(this.query(c,u),fn,e=>console.warn(e.message));}).catch(console.warn);return()=>{disposed=true;unsubscribe?.();};}
 };

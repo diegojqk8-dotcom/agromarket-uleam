@@ -70,7 +70,7 @@
     constructor(datos){Object.assign(this,datos);}
     static crear(input,cliente,productos,zona,fecha=ahora()){
       if(!Usuario.desde(cliente).puede('comprar')||cliente.activo===false) fail('Solo un cliente activo puede comprar.');
-      if(!Array.isArray(input.items)||input.items.length<1||input.items.length>30) fail('El carrito debe tener entre 1 y 30 productos.');
+      if(!Array.isArray(input.items)||input.items.length<1||input.items.length>3) fail('El carrito debe tener entre 1 y 3 productos diferentes.');
       const ids=new Set(); const detalles=input.items.map(item=>{const id=identificador(item.producto_id); if(ids.has(id)) fail('Producto repetido.'); ids.add(id); const p=productos.find(p=>p.id===id); if(!p) fail('Producto no disponible.'); return {...new DetallePedido(p,item.cantidad)};});
       const tipo=input.tipo; if(!['delivery','retiro'].includes(tipo)) fail('Tipo de entrega inválido.');
       let direccion_entrega='Retiro en Agro Market ULEAM', tarifa=0, zona_id=null,bloque=null,piso=null,aula=null,destino=null,telefono=null,direccion_domicilio=null,referencia=null;
