@@ -70,7 +70,60 @@ if(!doc.exists()){
   async logout(){await sdk.auth.signOut(services.auth);},
   query(c,u){const f=sdk.fire;let q=f.collection(services.db,c);if(c==='pedidos'&&u.rol==='cliente')q=f.query(q,f.where('cliente_id','==',u.id));if(c==='pedidos'&&u.rol==='repartidor')q=f.query(q,f.where('repartidor_id','==',u.id));if(['productos','categorias','zonas_delivery'].includes(c)&&u.rol!=='administrador')q=f.query(q,f.where('activo','==',true));return q;},
   async list(c){const u=await this.current();if(!u)throw Error('Sesión no válida.');const snap=await sdk.fire.getDocs(this.query(c,u));let rows=snap.docs.map(d=>({id:d.id,...d.data()}));return c==='pedidos'||c==='movimientos_stock'?rows.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))):sortBy(rows,'nombre');},
-  async save(c,d){return this.call('guardarRegistro',{coleccion:c,datos:d});},async order(d){return this.call('crearPedido',d);},async transition(id,nuevo,extra){return this.call('cambiarEstadoPedido',{id,nuevo,...extra});},async eta(id,minutos){return this.call('estimarEntrega',{id,minutos});},async createUser(d){return this.call('crearUsuario',d);},async toggleUser(id,activo){return this.call('activarUsuario',{id,activo});},async initial(){return this.call('cargarDatosIniciales');},
+  async save(c,d){
+  const a = await this.current();
+
+  if(!a || a.rol !== 'administrador'){
+    throw Error('No tienes permisos.');
+  }
+
+  if(!['productos','categorias','zonas_delivery'].includes(c)){
+    throw Error('Coleccion invalida.');
+  }
+
+  const f = sdk.fire;
+  const db = services.db;
+  const target = d.id
+    ? f.doc(db,c,d.id)
+    : f.doc(f.collection(db,c));
+
+  return f.runTransaction(db,async tx=>{
+    const snap = await tx.get(target);
+    const old = snap.exists() ? snap.data() : null;
+    let data;
+
+    if(c === 'productos'){
+      data = M.Producto.validar(d);
+
+      const cat = await tx.get(
+        f.doc(db,'categorias',data.categoria_id)
+      );
+
+      if(!cat.exists()){
+        throw Error('Categoria inexistente.');
+      }
+
+      const diff = data.stock_actual - (old?.stock_actual || 0);
+
+      if(diff){
+        const mov = f.doc(f.collection(db,'movimientos_stock'));
+
+        tx.set(mov,M.movimiento(
+          target.id,
+          diff > 0 ? 'entrada' : 'salida',
+          Math.abs(diff),
+          a.id,
+          old ? 'Ajuste de inventario' : 'Stock inicial'
+        ));
+      }
+    }else{
+      data = c === 'categorias' ? M.categoria(d) : M.zona(d);
+    }
+
+    tx.set(target,data,{merge:true});
+    return {id:target.id,...data};
+  });
+},async order(d){return this.call('crearPedido',d);},async transition(id,nuevo,extra){return this.call('cambiarEstadoPedido',{id,nuevo,...extra});},async eta(id,minutos){return this.call('estimarEntrega',{id,minutos});},async createUser(d){return this.call('crearUsuario',d);},async toggleUser(id,activo){return this.call('activarUsuario',{id,activo});},async initial(){return this.call('cargarDatosIniciales');},
   async image(file,folder){ fileOK(file); const u = await this.current(); if(!u) throw Error('Inicia sesión.'); if(folder === 'productos'){ if(u.rol !== 'administrador'){ throw Error('No tienes permisos.'); } const cfg = window.CLOUDINARY_CONFIG; const form = new FormData(); form.append('file', file); form.append('upload_preset', cfg.uploadPreset); const response = await fetch( `https://api.cloudinary.com/v1_1/${cfg.cloudName}/image/upload`, { method: 'POST', body: form } ); const result = await response.json(); if(!response.ok || !result.secure_url){ throw Error('Error al subir la imagen.'); } return {imagen_url: result.secure_url}; } const ext = { 'image/jpeg':'jpg', 'image/png':'png', 'image/webp':'webp', 'image/gif':'gif' }[file.type]; const path = `${folder}/${u.id}/${uid()}.${ext}`; const ref = sdk.storage.ref(services.storage,path); await sdk.storage.uploadBytes(ref,file,{ contentType:file.type }); return { comprobante_url:null, comprobante_path:path }; },  async proof(p){if(!p.comprobante_path)return null;const blob=await sdk.storage.getBlob(sdk.storage.ref(services.storage,p.comprobante_path),4*1024*1024);return URL.createObjectURL(blob);},
   watch(c,fn){let disposed=false,unsubscribe;this.current().then(u=>{if(!disposed&&u)unsubscribe=sdk.fire.onSnapshot(this.query(c,u),fn,e=>console.warn(e.message));}).catch(console.warn);return()=>{disposed=true;unsubscribe?.();};}
 };
