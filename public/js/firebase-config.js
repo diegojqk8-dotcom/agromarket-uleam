@@ -1,7 +1,7 @@
-window.AGRO_CONFIG = {
+﻿window.AGRO_CONFIG = {
   mode: 'firebase',
   whatsappNumber: '',
-  emulator: true,
+  emulator: false,
   region: 'us-central1',
   firebaseConfig: {
     apiKey: 'AIzaSyBGORHgNp7z9Zbfpky6-zS2D--sMZyGRL8',
