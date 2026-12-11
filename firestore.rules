@@ -1,23 +1,86 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function signedIn() { return request.auth != null; }
-    function profile() { return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data; }
-    function active() { return signedIn() && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && profile().activo == true; }
-    function admin() { return active() && profile().rol == 'administrador'; }
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function profile() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+
+    function active() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        && profile().activo == true;
+    }
+
+    function admin() {
+      return active() && profile().rol == 'administrador';
+    }
+
     match /usuarios/{uid} {
       allow get: if signedIn() && (request.auth.uid == uid || admin());
       allow list: if admin();
+
+      allow create: if signedIn()
+        && request.auth.uid == uid
+        && request.resource.data.keys().hasAll([
+          'nombre', 'apellido', 'correo', 'rol', 'activo', 'created_at'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'nombre', 'apellido', 'correo', 'rol', 'activo', 'created_at'
+        ])
+        && request.resource.data.rol == 'cliente'
+        && request.resource.data.activo == true
+        && request.resource.data.correo == request.auth.token.email
+        && request.resource.data.correo.matches('^[^@]+@uleam[.]edu[.]ec$')
+        && request.resource.data.nombre is string
+        && request.resource.data.nombre.size() > 0
+        && request.resource.data.nombre.size() <= 60
+        && request.resource.data.apellido is string
+        && request.resource.data.apellido.size() > 0
+        && request.resource.data.apellido.size() <= 60
+        && request.resource.data.created_at is string;
+
+      allow update, delete: if false;
+    }
+
+    match /productos/{id} {
+      allow read: if active() && (admin() || resource.data.activo == true);
       allow write: if false;
     }
-    match /productos/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
-    match /categorias/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
-    match /zonas_delivery/{id} { allow read: if active() && (admin() || resource.data.activo == true); allow write: if false; }
+
+    match /categorias/{id} {
+      allow read: if active() && (admin() || resource.data.activo == true);
+      allow write: if false;
+    }
+
+    match /zonas_delivery/{id} {
+      allow read: if active() && (admin() || resource.data.activo == true);
+      allow write: if false;
+    }
+
     match /pedidos/{id} {
-      allow read: if active() && (admin() || (profile().rol == 'cliente' && resource.data.cliente_id == request.auth.uid) || (profile().rol == 'repartidor' && resource.data.repartidor_id == request.auth.uid));
+      allow read: if active() && (
+        admin()
+        || (profile().rol == 'cliente'
+          && resource.data.cliente_id == request.auth.uid)
+        || (profile().rol == 'repartidor'
+          && resource.data.repartidor_id == request.auth.uid)
+      );
+
       allow write: if false;
     }
-    match /movimientos_stock/{id} { allow read: if admin(); allow write: if false; }
-    match /{document=**} { allow read, write: if false; }
+
+    match /movimientos_stock/{id} {
+      allow read: if admin();
+      allow write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
   }
 }

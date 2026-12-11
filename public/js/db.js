@@ -44,8 +44,29 @@ const Firebase={
   async init(){const [app,auth,fire,functions,storage]=await Promise.all(['app','auth','firestore','functions','storage'].map(x=>import(SDK+'firebase-'+x+'.js')));sdk={auth,fire,functions,storage};const cfg=AGRO_CONFIG;const a=app.initializeApp(cfg.firebaseConfig);services={auth:auth.getAuth(a),db:fire.getFirestore(a),functions:functions.getFunctions(a,cfg.region),storage:storage.getStorage(a)};if(cfg.emulator){auth.connectAuthEmulator(services.auth,'http://127.0.0.1:9099',{disableWarnings:true});fire.connectFirestoreEmulator(services.db,'127.0.0.1',8080);functions.connectFunctionsEmulator(services.functions,'127.0.0.1',5001);storage.connectStorageEmulator(services.storage,'127.0.0.1',9199);}await services.auth.authStateReady();},
   async call(name,d={}){return (await sdk.functions.httpsCallable(services.functions,name)(d)).data;},
   async current(){const u=services.auth.currentUser;if(!u)return null;const ref=sdk.fire.doc(services.db,'usuarios',u.uid);const doc=await sdk.fire.getDoc(ref);if(!doc.exists())return null;const p={id:doc.id,...doc.data()};return p.activo===false?null:p;},
-  async login(email,password){const e=M.correo(email);const result=await sdk.auth.signInWithEmailAndPassword(services.auth,e,password);let p=await this.current();if(!p&&result.user.displayName){const names=result.user.displayName.split('|');if(names.length===2){await this.call('registrarPerfil',{nombre:names[0],apellido:names[1]});p=await this.current();}}if(!p){await this.logout();throw Error('Perfil no encontrado o desactivado.');}return p;},
-  async register(d){const f=M.Usuario.validar(d);M.clave(d.password);if(f.nombre.includes('|')||f.apellido.includes('|'))throw Error('El nombre no puede contener |.');const result=await sdk.auth.createUserWithEmailAndPassword(services.auth,f.correo,d.password);await sdk.auth.updateProfile(result.user,{displayName:f.nombre+'|'+f.apellido});await this.call('registrarPerfil',f);return this.current();},
+  async login(email,password){const e=M.correo(email);const result=await sdk.auth.signInWithEmailAndPassword(services.auth,e,password);let p=await this.current();if(!p&&result.user.displayName){const names=result.user.displayName.split('|');if(names.length===2){const ref = sdk.fire.doc(services.db,'usuarios',result.user.uid);
+const doc = await sdk.fire.getDoc(ref);
+if(!doc.exists()){
+  await sdk.fire.setDoc(ref,{
+    nombre:names[0],
+    apellido:names[1],
+    correo:result.user.email,
+    rol:'cliente',
+    activo:true,
+    created_at:new Date().toISOString()
+  });
+}p=await this.current();}}if(!p){await this.logout();throw Error('Perfil no encontrado o desactivado.');}return p;},
+  async register(d){const f=M.Usuario.validar(d);M.clave(d.password);if(f.nombre.includes('|')||f.apellido.includes('|'))throw Error('El nombre no puede contener |.');const result=await sdk.auth.createUserWithEmailAndPassword(services.auth,f.correo,d.password);await sdk.auth.updateProfile(result.user,{displayName:f.nombre+'|'+f.apellido});await sdk.fire.setDoc(
+  sdk.fire.doc(services.db,'usuarios',result.user.uid),
+  {
+    nombre:f.nombre,
+    apellido:f.apellido,
+    correo:f.correo,
+    rol:'cliente',
+    activo:true,
+    created_at:new Date().toISOString()
+  }
+);return this.current();},
   async logout(){await sdk.auth.signOut(services.auth);},
   query(c,u){const f=sdk.fire;let q=f.collection(services.db,c);if(c==='pedidos'&&u.rol==='cliente')q=f.query(q,f.where('cliente_id','==',u.id));if(c==='pedidos'&&u.rol==='repartidor')q=f.query(q,f.where('repartidor_id','==',u.id));if(['productos','categorias','zonas_delivery'].includes(c)&&u.rol!=='administrador')q=f.query(q,f.where('activo','==',true));return q;},
   async list(c){const u=await this.current();if(!u)throw Error('Sesión no válida.');const snap=await sdk.fire.getDocs(this.query(c,u));let rows=snap.docs.map(d=>({id:d.id,...d.data()}));return c==='pedidos'||c==='movimientos_stock'?rows.sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))):sortBy(rows,'nombre');},
